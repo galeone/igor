@@ -23,6 +23,7 @@ import (
 	"os"
 	"reflect"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,7 +115,12 @@ func init() {
 		panic("Connect with a wrong connection string should fail, but succeeded")
 	}
 
-	connectionString := "host=localhost port=5432 user=igor dbname=igor password=igor sslmode=disable connect_timeout=10"
+	// ci/test.sh sets it: never a database that is not of these tests
+	host := os.Getenv("POSTGRES_HOST")
+	if host == "" {
+		panic("POSTGRES_HOST is not set: run ci/test.sh")
+	}
+	connectionString := "user=igor dbname=igor password=igor sslmode=disable connect_timeout=10 host=" + host
 	if db, e = igor.Connect(connectionString); e != nil {
 		panic(e.Error())
 	}
@@ -221,6 +227,7 @@ func init() {
 
 // createUser creates a test user (since the primary key is a bigserial, each call creates a new user)
 func createUser() User {
+	var e error
 	user := User{
 		Username:  "igor",
 		Password:  "please store hashed password",
@@ -239,6 +246,7 @@ func createUser() User {
 
 // createProfile creates the profile for a test user (since the primary key is a bigserial, each call creates a new user)
 func createProfile(id uint64) Profile {
+	var e error
 	profile := Profile{Counter: id}
 	if e = db.Create(&profile); e != nil {
 		panic(fmt.Sprintf("Create(&profile) failed: %s\n", e.Error()))
@@ -265,6 +273,7 @@ func TestPanicWhenCallingOnEmptyModel(t *testing.T) {
 }
 
 func TestCreateWithNestedStruct(t *testing.T) {
+	var e error
 	row := NestTable{}
 	row.ID = 1
 	row.SliceOfInt64 = []int64{1, 2}
@@ -275,6 +284,7 @@ func TestCreateWithNestedStruct(t *testing.T) {
 }
 
 func TestScanWithEmptyResult(t *testing.T) {
+	var e error
 	// scan with empty result should fail
 	user := User{}
 	if e = db.Model(User{}).Where(&User{Counter: 9999}).Scan(&user); e == nil {
@@ -287,6 +297,7 @@ func TestScanWithEmptyResult(t *testing.T) {
 }
 
 func TestModelCreateUpdatesSelectDelete(t *testing.T) {
+	var e error
 	if db.Create(&User{}) == nil {
 		t.Error("Create an user without assign a value to fields that have no default should fail")
 	}
@@ -350,9 +361,10 @@ func TestModelCreateUpdatesSelectDelete(t *testing.T) {
 }
 
 func TestJoinsTableSelectDeleteWhere(t *testing.T) {
+	var e error
 	// create 6 user and profiles
 	var ids []uint64
-	for i := 0; i < 6; i++ {
+	for range 6 {
 		user := createUser()
 		ids = append(ids, user.Counter)
 		createProfile(user.Counter)
@@ -371,7 +383,7 @@ func TestJoinsTableSelectDeleteWhere(t *testing.T) {
 		t.Errorf("Pluck should work but got: %s\n", e.Error())
 	}
 
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		if ids[i] != fetchedIds[i] {
 			t.Errorf("Expected %d in position %d but got: %d\n", ids[i], i, fetchedIds[i])
 		}
@@ -385,12 +397,12 @@ func TestJoinsTableSelectDeleteWhere(t *testing.T) {
 	if e = db.Select("?::int, ?::int, ?::int, "+u+".counter", 1, 2, 3).
 		Table(u).
 		Joins("JOIN "+p+" ON "+u+".counter = "+p+".counter").
-		Where(&User{Counter: 4}).Scan(&one, &two, &three, &four); e != nil {
+		Where(&User{Counter: ids[3]}).Scan(&one, &two, &three, &four); e != nil {
 		t.Error(e.Error())
 	}
 
-	if one != 1 || two != 2 || three != 3 || four != 4 {
-		t.Errorf("problem in scanning results, expected 1,2,3,4 got: %d,%d,%d,%d", one, two, three, four)
+	if one != 1 || two != 2 || three != 3 || four != int(ids[3]) {
+		t.Errorf("problem in scanning results, expected 1,2,3,%d got: %d,%d,%d,%d", ids[3], one, two, three, four)
 	}
 
 	// Count
@@ -416,6 +428,7 @@ func TestJoinsTableSelectDeleteWhere(t *testing.T) {
 }
 
 func TestJSON(t *testing.T) {
+	var e error
 	t.Parallel()
 	user := createUser()
 	var emptyJSON = make(igor.JSON)
@@ -463,16 +476,17 @@ func TestJSON(t *testing.T) {
 }
 
 func TestNotifications(t *testing.T) {
+	var e error
 	t.Parallel()
-	count := 0
+	var count atomic.Int32
 	if e = db.Listen("notification_without_payload", func(payload ...string) {
-		count++
+		count.Add(1)
 		t.Log("Received notification on channel: notification_without_payload\n")
 	}); e != nil {
 		t.Fatalf("Unable to listen on channel: %s\n", e.Error())
 	}
 
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		if e = db.Notify("notification_without_payload"); e != nil {
 			t.Fatalf("Unable to send notification: %s\n", e.Error())
 		}
@@ -480,8 +494,8 @@ func TestNotifications(t *testing.T) {
 
 	// wait some time to handle all notifications
 	time.Sleep(100 * time.Millisecond)
-	if count != 4 {
-		t.Errorf("Expected to receive 4 notifications, but counted only: %d\n", count)
+	if count.Load() != 4 {
+		t.Errorf("Expected to receive 4 notifications, but counted only: %d\n", count.Load())
 	}
 
 	// listen on an opened channel should fail
@@ -492,16 +506,16 @@ func TestNotifications(t *testing.T) {
 	// Handle payload
 
 	// listen on more channels, with payload
-	count = 0
+	count.Store(0)
 	if e = db.Listen("np", func(payload ...string) {
-		count++
+		count.Add(1)
 		t.Logf("channel np: received payload: %s\n", payload)
 	}); e != nil {
 		t.Fatalf("Unable to listen on channel: %s\n", e.Error())
 	}
 
 	// test sending payload with notify
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		if e = db.Notify("np", strconv.Itoa(i)+" payload"); e != nil {
 			t.Fatalf("Unable to send notification with payload: %s\n", e.Error())
 		}
@@ -509,13 +523,18 @@ func TestNotifications(t *testing.T) {
 
 	// wait some time to handle all notifications
 	time.Sleep(100 * time.Millisecond)
-	if count != 4 {
-		t.Errorf("Expected to receive 4 notifications, but counted only: %d\n", count)
+	if count.Load() != 4 {
+		t.Errorf("Expected to receive 4 notifications, but counted only: %d\n", count.Load())
 	}
 
 	// test unlisten
 	if e = db.Unlisten("notification_without_payload"); e != nil {
 		t.Errorf("Unable to unlisten from notification_without_payload, got: %s\n", e.Error())
+	}
+
+	// an unlistened channel can be listened again
+	if e = db.Listen("notification_without_payload", func(payload ...string) {}); e != nil {
+		t.Errorf("Unable to listen again: %s\n", e.Error())
 	}
 
 	// test UnlistenAll
@@ -525,6 +544,7 @@ func TestNotifications(t *testing.T) {
 }
 
 func TestCTE(t *testing.T) {
+	var e error
 	t.Parallel()
 	var ids []uint64
 	ids = append(ids, createUser().Counter)
@@ -535,7 +555,7 @@ func TestCTE(t *testing.T) {
 	e = db.CTE(`WITH full_users_id AS (
 		SELECT counter FROM users WHERE name = ? AND counter = any(?))`, "Paolo", ids).Table("full_users_id as fui").Select("username").Joins("JOIN users ON fui.counter = users.counter").Scan(&usernames)
 	if e != nil {
-		t.Fatalf(e.Error())
+		t.Fatal(e)
 	}
 	if len(usernames) != 3 {
 		t.Fatalf("Expected 3, but got: %d\n", len(usernames))

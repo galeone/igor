@@ -25,7 +25,7 @@ import (
 )
 
 // JSON is the Go type used to handle JSON PostgreSQL type
-type JSON map[string]interface{}
+type JSON map[string]any
 
 // Value implements driver.Valuer interface
 func (js JSON) Value() (driver.Value, error) {
@@ -33,7 +33,7 @@ func (js JSON) Value() (driver.Value, error) {
 }
 
 // Scan implements sql.Scanner interface
-func (js *JSON) Scan(src interface{}) error {
+func (js *JSON) Scan(src any) error {
 	if src == nil {
 		*js = make(JSON)
 		return nil

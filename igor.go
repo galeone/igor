@@ -63,7 +63,7 @@ func Connect(connectionString string) (*Database, error) {
 		return nil, errors.New("Connection failed. Unable to ping the DB: " + e.Error())
 	}
 
-	db.connectionString = connectionString
+	db.notifier = &notifier{connectionString: connectionString}
 	db.clear()
 	return db, nil
 }
@@ -82,6 +82,7 @@ func Wrap(connection *sql.DB) (*Database, error) {
 	}
 
 	db.db = connection
+	db.notifier = &notifier{}
 
 	db.clear()
 	return db, nil
@@ -127,7 +128,7 @@ func (db *Database) Table(table string) *Database {
 }
 
 // Select sets the fields to retrieve. Appends fields to SELECT
-func (db *Database) Select(fields string, args ...interface{}) *Database {
+func (db *Database) Select(fields string, args ...any) *Database {
 	db = db.clone()
 	db.selectFields += db.replaceMarks(fields)
 	db.cteSelectValues = append(db.cteSelectValues, args...)
@@ -135,13 +136,13 @@ func (db *Database) Select(fields string, args ...interface{}) *Database {
 }
 
 // CTE defines a Common Table Expression. Parameters are allowed
-func (db *Database) CTE(cte string, args ...interface{}) *Database {
-	db.clear() // clear everything, since CTE is the first statement
+func (db *Database) CTE(cte string, args ...any) *Database {
 	db = db.clone()
+	db.clear() // clear everything, since CTE is the first statement
 	db.cte += db.replaceMarks(cte)
 
 	for _, value := range args {
-		var pqVal interface{}
+		var pqVal any
 		if reflect.ValueOf(value).Kind() == reflect.Slice {
 			pqVal = pq.Array(value)
 		} else {
@@ -156,7 +157,8 @@ func (db *Database) CTE(cte string, args ...interface{}) *Database {
 // Calling .Where is mandatory. You can pass a nil pointer to value if you just set
 // the table name with Model.
 func (db *Database) Delete(value DBModel) error {
-	defer db.clear()
+	// never change the receiver: other goroutines may be cloning it
+	db = db.clone()
 	// if Model has been called, skip table name inference procedure
 	if len(db.tables) == 0 {
 		db.tables = append(db.tables, handleIdentifier(value.TableName()))
@@ -177,7 +179,7 @@ func (db *Database) Delete(value DBModel) error {
 	if stmt, err = db.db.Prepare(*deleteQuery); err != nil {
 		return err
 	}
-	defer stmt.Close()
+	defer func() { _ = stmt.Close() }()
 
 	// Pass query parameters and executes the query
 	var r sql.Result
@@ -208,7 +210,7 @@ func (db *Database) Delete(value DBModel) error {
 func (db *Database) Updates(value DBModel) error {
 	defer func() {
 		if db.rawRows != nil {
-			db.rawRows.Close()
+			_ = db.rawRows.Close()
 		}
 	}()
 	// Build where condition for update
@@ -220,7 +222,7 @@ func (db *Database) Updates(value DBModel) error {
 func (db *Database) Create(value DBModel) error {
 	defer func() {
 		if db.rawRows != nil {
-			db.rawRows.Close()
+			_ = db.rawRows.Close()
 		}
 	}()
 	db = db.clone()
@@ -230,7 +232,7 @@ func (db *Database) Create(value DBModel) error {
 // Pluck fills the slice with the query result.
 // *Executes the query* (calls Scan internally).
 // Panics if slice is not a slice or the query is not well formulated
-func (db *Database) Pluck(column string, slice interface{}) error {
+func (db *Database) Pluck(column string, slice any) error {
 	dest := reflect.Indirect(reflect.ValueOf(slice))
 	if dest.Kind() != reflect.Slice {
 		db.panicLog(fmt.Sprintf("slice should be a slice, not %s\n", dest.Kind()))
@@ -242,8 +244,9 @@ func (db *Database) Pluck(column string, slice interface{}) error {
 
 // Count sets the query result to be count(<primary_key column of the selected model>) and scan the result into value.
 // *It executes the query* (calls Scan internally).
+// value is a pointer to an integer of any size: Count returns an error if the result does not fit.
 // It panics if the query is not well formulated.
-func (db *Database) Count(value *uint8) error {
+func (db *Database) Count(value any) error {
 	key, _ := primaryKey(db.models[0])
 	if key != "" {
 		db = db.Select("count(" + handleIdentifier(key) + ")")
@@ -255,7 +258,7 @@ func (db *Database) Count(value *uint8) error {
 
 // First Scans the result of the selection query of type model using the specified id
 // Panics if key is not compatible with the primary key filed type or if the query formulation fails
-func (db *Database) First(dest DBModel, key interface{}) error {
+func (db *Database) First(dest DBModel, key any) error {
 	modelKey, _ := primaryKey(dest)
 	// Create a copy of dest, in order to do not set any field (the primary key)
 	// in case of empty results from Scan
@@ -266,16 +269,14 @@ func (db *Database) First(dest DBModel, key interface{}) error {
 
 	destCopy.FieldByName(modelKey).Set(reflect.Indirect(reflect.ValueOf(key)))
 
-	if err := db.Model(dest).Where(destCopy.Interface()).Scan(dest); err != nil {
-		return err
-	}
-	return nil
+	// not Where(struct), that ignores a blank primary key: First(dest, 0) would return any row
+	column := handleIdentifier(dest.TableName()) + "." + handleIdentifier(modelKey)
+	return db.Model(dest).Where(column+" = ?", destCopy.FieldByName(modelKey).Interface()).Scan(dest)
 }
 
 // Scan build the SELECT query and scans the query result query into dest.
 // Panics if scan fails or the query fail
-func (db *Database) Scan(dest ...interface{}) error {
-	defer db.clear()
+func (db *Database) Scan(dest ...any) error {
 	db = db.clone()
 	ld := len(dest)
 	if ld == 0 {
@@ -300,7 +301,7 @@ func (db *Database) Scan(dest ...interface{}) error {
 				case reflect.Slice:
 					// handle slice of structs and slice of pointers to struct
 					sliceType := destIndirect.Type().Elem()
-					if sliceType.Kind() == reflect.Ptr {
+					if sliceType.Kind() == reflect.Pointer {
 						return errors.New("do not use a slice of pointers. Use a slice of real values. E.g. use []int instead of []*int")
 					}
 					if sliceType.Kind() == reflect.Struct {
@@ -319,10 +320,10 @@ func (db *Database) Scan(dest ...interface{}) error {
 		if stmt, err = db.db.Prepare(db.buildSelect()); err != nil {
 			return err
 		}
-		defer stmt.Close()
+		defer func() { _ = stmt.Close() }()
 
 		// Pass query parameters and execute it
-		if rows, err = stmt.Query(append(db.cteSelectValues, db.whereValues...)...); err != nil {
+		if rows, err = stmt.Query(append(db.cteSelectValues, db.whereValues...)...); err != nil { //nolint:rowserrcheck // Scan reads the rows and checks
 			return err
 		}
 
@@ -331,7 +332,7 @@ func (db *Database) Scan(dest ...interface{}) error {
 		rows = db.rawRows
 	}
 
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	if ld == 1 {
 		// if is a slice, find first element to decide how to use scan
@@ -351,7 +352,7 @@ func (db *Database) Scan(dest ...interface{}) error {
 		}
 
 		// if defaultElem is a struct, extract its fields, pass it to scan (extracts the address)
-		var interfaces []interface{}
+		var interfaces []any
 		if defaultElem.Kind() == reflect.Struct {
 			fields := []reflect.StructField{}
 			getFields(defaultElem.Interface(), &fields)
@@ -401,6 +402,9 @@ func (db *Database) Scan(dest ...interface{}) error {
 				destIndirect.Set(reflect.Append(destIndirect, reflect.Indirect(defaultElem)))
 			}
 		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
 		if !fetchedRows {
 			return sql.ErrNoRows
 		}
@@ -413,6 +417,9 @@ func (db *Database) Scan(dest ...interface{}) error {
 				return err
 			}
 		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
 		if !fetchedRows {
 			return sql.ErrNoRows
 		}
@@ -423,11 +430,11 @@ func (db *Database) Scan(dest ...interface{}) error {
 // Exec prepares and execute a raw query and replace placeholders (?) with the one supported by PostgreSQL
 // Exec panics if can't build the query
 // Use Exec instead of Raw when you don't need the results (or there's no result)
-func (db *Database) Exec(query string, args ...interface{}) error {
-	defer db.clear()
+func (db *Database) Exec(query string, args ...any) error {
+	db = db.clone()
 	if len(args) > 0 {
 		stmt := db.commonRawQuery(query, args...)
-		defer stmt.Close()
+		defer func() { _ = stmt.Close() }()
 		_, e := stmt.Exec(db.whereValues...)
 		return e
 	}
@@ -438,24 +445,26 @@ func (db *Database) Exec(query string, args ...interface{}) error {
 // Raw prepares and executes a raw query and replace placeholders (?) with the one supported by PostgreSQL
 // Raw panics if can't build the query
 // To fetch results call Scan
-func (db *Database) Raw(query string, args ...interface{}) *Database {
+func (db *Database) Raw(query string, args ...any) *Database {
 	db = db.clone()
 	var err error
 	stmt := db.commonRawQuery(query, args...)
-	defer stmt.Close()
+	defer func() { _ = stmt.Close() }()
 	// Pass query parameters and executes the query
-	if db.rawRows, err = stmt.Query(db.whereValues...); err != nil {
+	if db.rawRows, err = stmt.Query(db.whereValues...); err != nil { //nolint:rowserrcheck // Scan reads the rows and checks
 		db.panicLog(err.Error())
 	}
 	return db
 }
 
 // Where builds the WHERE clause. If a primary key is present in the struct
-// only that field is used. Otherwise, every non empty field is ANDed
+// only that field is used. Otherwise, every non empty field is ANDed.
+// A struct whose fields are all empty, without other conditions, matches no row: it is a missing
+// condition, not "every row"
 // s can be a struct, in that case args are ignored
 // or it can be a string, in that case args are the query parameters. Use ? placeholder
 // If a where condition can't be generated it panics
-func (db *Database) Where(s interface{}, args ...interface{}) *Database {
+func (db *Database) Where(s any, args ...any) *Database {
 	db = db.clone()
 	if reflect.TypeOf(s).Kind() == reflect.String {
 		whereClause := reflect.ValueOf(s).String()
@@ -465,8 +474,8 @@ func (db *Database) Where(s interface{}, args ...interface{}) *Database {
 		var slicePos []int
 
 		// since I'm looping through args, I'll build the whereFields with expanded slices if present
-		var whereArgsExtended []interface{}
-		for i := 0; i < len(args); i++ {
+		var whereArgsExtended []any
+		for i := range args {
 			if reflect.TypeOf(args[i]).Kind() == reflect.Slice {
 				slicePos = append(slicePos, i)
 				slice := reflect.Indirect(reflect.ValueOf(args[i]))
@@ -490,7 +499,7 @@ func (db *Database) Where(s interface{}, args ...interface{}) *Database {
 					// if found a ? associated with a slice
 					if s < slicePosLen && slicePos[s] == markCount {
 						sliceLen := reflect.Indirect(reflect.ValueOf(args[markCount])).Len()
-						for i := 0; i < sliceLen; i++ {
+						for i := range sliceLen {
 							buffer.WriteRune('?')
 							if i != sliceLen-1 {
 								buffer.WriteRune(',')
@@ -537,6 +546,9 @@ func (db *Database) Where(s interface{}, args ...interface{}) *Database {
 					db.whereFields = append(db.whereFields, escapedTableName+"."+getColumnName(fieldType))
 					db.whereValues = append(db.whereValues, fieldValue.Interface())
 				}
+			}
+			if len(db.whereFields) == 0 {
+				return db.Where("1 = ?", 0)
 			}
 		}
 	}

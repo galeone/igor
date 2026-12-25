@@ -185,7 +185,7 @@ func (db *Database) clear() {
 }
 
 // printLog uses db.log to update log
-func (db *Database) printLog(v interface{}) {
+func (db *Database) printLog(v any) {
 	if db.logger != nil {
 		db.logger.Print(v)
 	}
@@ -193,7 +193,7 @@ func (db *Database) printLog(v interface{}) {
 
 // panicLog uses db.log to update log and than it panics
 // if db.log is nil, printLog panic using the panic method
-func (db *Database) panicLog(v interface{}) {
+func (db *Database) panicLog(v any) {
 	if db.logger != nil {
 		db.logger.Panic(v)
 	} else {
@@ -215,7 +215,7 @@ func handleIdentifier(clause string) string {
 
 // commonRawQuery executes common operations when using raw queries
 // returns the prepared statement
-func (db *Database) commonRawQuery(query string, args ...interface{}) *sql.Stmt {
+func (db *Database) commonRawQuery(query string, args ...any) *sql.Stmt {
 	// Replace ? with $n
 	query = db.replaceMarks(query)
 	// Append args content to current values
@@ -253,7 +253,7 @@ func (db *Database) commonCreateUpdate(value DBModel, builder func() string) err
 		field := in.FieldByName(structField.Name)
 		if value := fieldValue(field, structField); value != nil {
 			db.updateCreateFields = append(db.updateCreateFields, getColumnName(structField))
-			var pqVal interface{}
+			var pqVal any
 			if reflect.ValueOf(value).Kind() == reflect.Slice {
 				pqVal = pq.Array(value)
 			} else {
@@ -269,11 +269,11 @@ func (db *Database) commonCreateUpdate(value DBModel, builder func() string) err
 	if stmt, err = db.db.Prepare(builder()); err != nil {
 		return err
 	}
-	defer stmt.Close()
+	defer func() { _ = stmt.Close() }()
 
 	// Pass query parameters and executes the query
 	// set db.rawRows to query results (of returning) in order to make it possible to scan rows into result
-	if db.rawRows, err = stmt.Query(append(db.updateCreateValues, db.whereValues...)...); err != nil {
+	if db.rawRows, err = stmt.Query(append(db.updateCreateValues, db.whereValues...)...); err != nil { //nolint:rowserrcheck // Scan reads the rows and checks
 		return err
 	}
 	// Use the new struct with the fields lib/pq compatible for slices
@@ -303,7 +303,7 @@ func (db *Database) replaceMarks(in string) string {
 // otherwise returns the key and the value (if present, i.e. is not blank)
 // returned Key is the Name of the field. Not following the sql conventions but the go convention.
 // If you need to change this value (and you usually do), parse key with handleIdentifier
-func primaryKey(s interface{}) (key string, value interface{}) {
+func primaryKey(s any) (key string, value any) {
 	val := reflect.Indirect(reflect.ValueOf(s))
 	for i := 0; i < val.NumField(); i++ {
 		fieldValue := val.Field(i)
@@ -378,7 +378,7 @@ func getSQLFields(s DBModel) (ret []string) {
 // that are not excluded in sql generation.
 // toKeep is a pointer to a slice, because we call this function recursively on nested structs
 // and we must collect the values in the very same slice.
-func getFields(s interface{}, toKeep *[]reflect.StructField) {
+func getFields(s any, toKeep *[]reflect.StructField) {
 	// Use a map to count how many times we find the same field
 	// Usually it's only 1, but it may happen that a struct is embedding
 	// another struct with the same field name (and type) and different tag
@@ -447,7 +447,7 @@ func isBlank(value reflect.Value) bool {
 }
 
 // getStruct panics if s is not a struct. Returns the reflect.Indirect(reflect.ValueOf(s))
-func getStruct(s interface{}) reflect.Value {
+func getStruct(s any) reflect.Value {
 	in := reflect.Indirect(reflect.ValueOf(s))
 	if in.Kind() != reflect.Struct {
 		panic(fmt.Sprintf("s must be a struct, not %s\n", in.Kind()))
@@ -576,7 +576,7 @@ func (db *Database) buildCreate() string {
 	query.WriteString(strings.Join(db.updateCreateFields, ","))
 	// values($1,..$n) place holders
 	query.WriteString(") VALUES (")
-	for i := 0; i < createSize; i++ {
+	for i := range createSize {
 		query.WriteString("$")
 		query.WriteString(strconv.Itoa(db.varCount))
 		db.varCount++
@@ -667,7 +667,7 @@ func (db *Database) buildWhere() string {
 // fieldValue returns an interface{} that's the value of fieldVal if fieldVal is not blank
 // if fieldVal is blank and the field has a default value, return the default value
 // otherwise returns nil
-func fieldValue(fieldVal reflect.Value, structField reflect.StructField) (ret interface{}) {
+func fieldValue(fieldVal reflect.Value, structField reflect.StructField) (ret any) {
 	if isBlank(fieldVal) {
 		defaultValue := strings.TrimSpace(parseTagSetting(structField.Tag.Get("sql"))["default"])
 		if defaultValue != "" {
@@ -682,7 +682,7 @@ func fieldValue(fieldVal reflect.Value, structField reflect.StructField) (ret in
 			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 				if numericValue, err := strconv.ParseUint(defaultValue, 10, 64); err == nil {
 					if numericValue != fieldVal.Uint() {
-						return fieldVal.Int()
+						return fieldVal.Uint()
 					}
 					return numericValue
 				}
@@ -730,18 +730,17 @@ func parseTagSetting(str string) map[string]string {
 // clone clones the current Database in order to be thread safe
 func (db *Database) clone() *Database {
 	clone := &Database{
-		connection:       db.connection,
-		db:               db.db,
-		rawRows:          db.rawRows,
-		logger:           db.logger,
-		cte:              db.cte,
-		selectFields:     db.selectFields,
-		order:            db.order,
-		limit:            db.limit,
-		offset:           db.offset,
-		varCount:         db.varCount,
-		connectionString: db.connectionString,
-		listener:         db.listener,
+		connection:   db.connection,
+		db:           db.db,
+		rawRows:      db.rawRows,
+		logger:       db.logger,
+		cte:          db.cte,
+		selectFields: db.selectFields,
+		order:        db.order,
+		limit:        db.limit,
+		offset:       db.offset,
+		varCount:     db.varCount,
+		notifier:     db.notifier,
 	}
 
 	clone.tables = make([]string, len(db.tables))
@@ -753,16 +752,16 @@ func (db *Database) clone() *Database {
 	clone.models = make([]DBModel, len(db.models))
 	copy(clone.models, db.models)
 
-	clone.cteSelectValues = make([]interface{}, len(db.cteSelectValues))
+	clone.cteSelectValues = make([]any, len(db.cteSelectValues))
 	copy(clone.cteSelectValues, db.cteSelectValues)
 
-	clone.updateCreateValues = make([]interface{}, len(db.updateCreateValues))
+	clone.updateCreateValues = make([]any, len(db.updateCreateValues))
 	copy(clone.updateCreateValues, db.updateCreateValues)
 
 	clone.updateCreateFields = make([]string, len(db.updateCreateFields))
 	copy(clone.updateCreateFields, db.updateCreateFields)
 
-	clone.whereValues = make([]interface{}, len(db.whereValues))
+	clone.whereValues = make([]any, len(db.whereValues))
 	copy(clone.whereValues, db.whereValues)
 
 	clone.whereFields = make([]string, len(db.whereFields))
