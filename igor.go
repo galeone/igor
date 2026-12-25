@@ -131,7 +131,7 @@ func (db *Database) Table(table string) *Database {
 func (db *Database) Select(fields string, args ...any) *Database {
 	db = db.clone()
 	db.selectFields += db.replaceMarks(fields)
-	db.cteSelectValues = append(db.cteSelectValues, args...)
+	db.values = append(db.values, args...)
 	return db
 }
 
@@ -148,7 +148,7 @@ func (db *Database) CTE(cte string, args ...any) *Database {
 		} else {
 			pqVal = value
 		}
-		db.cteSelectValues = append(db.cteSelectValues, pqVal)
+		db.values = append(db.values, pqVal)
 	}
 	return db
 }
@@ -183,7 +183,7 @@ func (db *Database) Delete(value DBModel) error {
 
 	// Pass query parameters and executes the query
 	var r sql.Result
-	if r, err = stmt.Exec(db.whereValues...); err != nil {
+	if r, err = stmt.Exec(db.values...); err != nil {
 		return err
 	}
 
@@ -323,7 +323,7 @@ func (db *Database) Scan(dest ...any) error {
 		defer func() { _ = stmt.Close() }()
 
 		// Pass query parameters and execute it
-		if rows, err = stmt.Query(append(db.cteSelectValues, db.whereValues...)...); err != nil { //nolint:rowserrcheck // Scan reads the rows and checks
+		if rows, err = stmt.Query(db.values...); err != nil { //nolint:rowserrcheck // Scan reads the rows and checks
 			return err
 		}
 
@@ -435,7 +435,7 @@ func (db *Database) Exec(query string, args ...any) error {
 	if len(args) > 0 {
 		stmt := db.commonRawQuery(query, args...)
 		defer func() { _ = stmt.Close() }()
-		_, e := stmt.Exec(db.whereValues...)
+		_, e := stmt.Exec(db.values...)
 		return e
 	}
 	_, e := db.db.Exec(query)
@@ -451,7 +451,7 @@ func (db *Database) Raw(query string, args ...any) *Database {
 	stmt := db.commonRawQuery(query, args...)
 	defer func() { _ = stmt.Close() }()
 	// Pass query parameters and executes the query
-	if db.rawRows, err = stmt.Query(db.whereValues...); err != nil { //nolint:rowserrcheck // Scan reads the rows and checks
+	if db.rawRows, err = stmt.Query(db.values...); err != nil { //nolint:rowserrcheck // Scan reads the rows and checks
 		db.panicLog(err.Error())
 	}
 	return db
@@ -516,10 +516,13 @@ func (db *Database) Where(s any, args ...any) *Database {
 			}
 			// build the new where clause and pass it to replaceMarks
 			db.whereFields = append(db.whereFields, db.replaceMarks(buffer.String()))
-			db.whereValues = append(db.whereValues, whereArgsExtended...)
+			db.values = append(db.values, whereArgsExtended...)
+		} else if len(args) == 1 && !strings.Contains(whereClause, "?") {
+			// Where("column", value)
+			db.whereEqual(whereClause, args[0])
 		} else {
 			db.whereFields = append(db.whereFields, db.replaceMarks(whereClause))
-			db.whereValues = append(db.whereValues, args...)
+			db.values = append(db.values, args...)
 		}
 	} else {
 		// must be a struct
@@ -534,8 +537,7 @@ func (db *Database) Where(s any, args ...any) *Database {
 		escapedTableName := handleIdentifier(s.(DBModel).TableName())
 
 		if key != "" && !isBlank(reflect.ValueOf(value)) {
-			db.whereFields = append(db.whereFields, escapedTableName+"."+handleIdentifier(key))
-			db.whereValues = append(db.whereValues, value)
+			db.whereEqual(escapedTableName+"."+handleIdentifier(key), value)
 		} else {
 			// handle embedded anonymous struct
 			fields := []reflect.StructField{}
@@ -543,8 +545,7 @@ func (db *Database) Where(s any, args ...any) *Database {
 			for _, fieldType := range fields {
 				fieldValue := in.FieldByName(fieldType.Name)
 				if !isBlank(fieldValue) {
-					db.whereFields = append(db.whereFields, escapedTableName+"."+getColumnName(fieldType))
-					db.whereValues = append(db.whereValues, fieldValue.Interface())
+					db.whereEqual(escapedTableName+"."+getColumnName(fieldType), fieldValue.Interface())
 				}
 			}
 			if len(db.whereFields) == 0 {

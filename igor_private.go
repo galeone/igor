@@ -171,12 +171,10 @@ func (db *Database) clear() {
 	db.tables = nil
 	db.joinTables = nil
 	db.models = nil
-	db.cteSelectValues = nil
 	db.cte = ""
 	db.selectFields = ""
-	db.updateCreateValues = nil
 	db.updateCreateFields = nil
-	db.whereValues = nil
+	db.values = nil
 	db.whereFields = nil
 	db.order = ""
 	db.limit = 0
@@ -219,7 +217,7 @@ func (db *Database) commonRawQuery(query string, args ...any) *sql.Stmt {
 	// Replace ? with $n
 	query = db.replaceMarks(query)
 	// Append args content to current values
-	db.whereValues = append(db.whereValues, args...)
+	db.values = append(db.values, args...)
 
 	db.printLog(query)
 	// Compile query
@@ -259,7 +257,8 @@ func (db *Database) commonCreateUpdate(value DBModel, builder func() string) err
 			} else {
 				pqVal = value
 			}
-			db.updateCreateValues = append(db.updateCreateValues, pqVal)
+			// builder numbers the placeholders of the fields in this order
+			db.values = append(db.values, pqVal)
 		}
 	}
 
@@ -273,7 +272,7 @@ func (db *Database) commonCreateUpdate(value DBModel, builder func() string) err
 
 	// Pass query parameters and executes the query
 	// set db.rawRows to query results (of returning) in order to make it possible to scan rows into result
-	if db.rawRows, err = stmt.Query(append(db.updateCreateValues, db.whereValues...)...); err != nil { //nolint:rowserrcheck // Scan reads the rows and checks
+	if db.rawRows, err = stmt.Query(db.values...); err != nil { //nolint:rowserrcheck // Scan reads the rows and checks
 		return err
 	}
 	// Use the new struct with the fields lib/pq compatible for slices
@@ -636,6 +635,13 @@ func (db *Database) buildDelete() (*string, error) {
 	return &qs, nil
 }
 
+// whereEqual adds the condition column = value. Its placeholder is numbered here, with the ones of
+// the other conditions: numbered later, it would get the value of a condition added after it
+func (db *Database) whereEqual(column string, value any) {
+	db.whereFields = append(db.whereFields, handleIdentifier(column)+db.replaceMarks(" = ?"))
+	db.values = append(db.values, value)
+}
+
 // buildWhere returns the generated SQL for the WHERE clause. Panics if the Where method hasn't been called
 // The generated query uses the PostgreSQL placeholders for query parameters in compiled queries
 func (db *Database) buildWhere() string {
@@ -648,14 +654,7 @@ func (db *Database) buildWhere() string {
 	query.WriteString(" WHERE ")
 
 	for j, clause := range db.whereFields {
-		if strings.Contains(clause, "$") {
-			query.WriteString(clause)
-		} else {
-			query.WriteString(handleIdentifier(clause))
-			query.WriteString(" = $")
-			query.WriteString(strconv.Itoa(db.varCount))
-			db.varCount++
-		}
+		query.WriteString(clause)
 		if j != whereSize-1 {
 			query.WriteString(" AND ")
 		}
@@ -752,17 +751,11 @@ func (db *Database) clone() *Database {
 	clone.models = make([]DBModel, len(db.models))
 	copy(clone.models, db.models)
 
-	clone.cteSelectValues = make([]any, len(db.cteSelectValues))
-	copy(clone.cteSelectValues, db.cteSelectValues)
-
-	clone.updateCreateValues = make([]any, len(db.updateCreateValues))
-	copy(clone.updateCreateValues, db.updateCreateValues)
-
 	clone.updateCreateFields = make([]string, len(db.updateCreateFields))
 	copy(clone.updateCreateFields, db.updateCreateFields)
 
-	clone.whereValues = make([]any, len(db.whereValues))
-	copy(clone.whereValues, db.whereValues)
+	clone.values = make([]any, len(db.values))
+	copy(clone.values, db.values)
 
 	clone.whereFields = make([]string, len(db.whereFields))
 	copy(clone.whereFields, db.whereFields)

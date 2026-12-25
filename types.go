@@ -45,15 +45,13 @@ type Database struct {
 	models             []DBModel
 	logger             *log.Logger
 	cte                string
-	cteSelectValues    []any
 	selectFields       string
-	updateCreateValues []any
 	updateCreateFields []string
-	whereValues        []any
 	whereFields        []string
 	order              string
 	limit              int
 	offset             int
-	varCount           int
+	varCount           int   // the number of the next placeholder ($n)
+	values             []any // the parameters, in the order of the placeholders: $n is values[n-1]
 	notifier           *notifier
 }
