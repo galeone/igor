@@ -19,8 +19,6 @@ package igor
 import (
 	"database/sql"
 	"log"
-
-	"github.com/lib/pq"
 )
 
 // DBModel is the interface implemented by every struct that is a relation on the DB
@@ -32,9 +30,9 @@ type DBModel interface {
 // TxDB Interface to wrap methods common to *sql.Tx and *sql.DB
 type TxDB interface {
 	Prepare(query string) (*sql.Stmt, error)
-	Exec(query string, args ...interface{}) (sql.Result, error)
-	Query(query string, args ...interface{}) (*sql.Rows, error)
-	QueryRow(query string, args ...interface{}) *sql.Row
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
 }
 
 // Database is IGOR
@@ -47,17 +45,15 @@ type Database struct {
 	models             []DBModel
 	logger             *log.Logger
 	cte                string
-	cteSelectValues    []interface{}
+	cteSelectValues    []any
 	selectFields       string
-	updateCreateValues []interface{}
+	updateCreateValues []any
 	updateCreateFields []string
-	whereValues        []interface{}
+	whereValues        []any
 	whereFields        []string
 	order              string
 	limit              int
 	offset             int
 	varCount           int
-	connectionString   string
-	listener           *pq.Listener
-	listenerCallbacks  map[string]func(...string)
+	notifier           *notifier
 }

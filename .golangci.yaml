@@ -1,0 +1,28 @@
+version: "2"
+linters:
+  # on top of the standard ones: errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - durationcheck
+    - errorlint
+    - gocognit
+    - gocyclo
+    - gosec
+    - nilerr
+    - rowserrcheck
+    - unconvert
+    - unparam
+    - wastedassign
+  settings:
+    gocognit:
+      min-complexity: 20
+    gocyclo:
+      min-complexity: 15
+  exclusions:
+    rules:
+      # Too complex already when the limit was added (2026-12): simplify them and shorten this
+      # list, never add to it.
+      - linters: [gocognit, gocyclo]
+        text: "func `(\\(\\*Database\\)\\.(Scan|Where)|fieldValue|getFields|commonCreateUpdate|primaryKey)`"
+      - linters: [gosec, unparam, gocognit, gocyclo]
+        path: _test\.go

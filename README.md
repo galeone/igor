@@ -1,8 +1,7 @@
 # igor
 igor is an abstraction layer for PostgreSQL, written in Go. Igor syntax is (almost) compatible with [GORM](https://github.com/jinzhu/gorm "The fantastic ORM library for Golang, aims to be developer friendly").
 
-[![GoDoc](https://godoc.org/github.com/galeone/igor?status.svg)](https://godoc.org/github.com/galeone/igor)
-[![Build Status](https://travis-ci.org/galeone/igor.svg?branch=master)](https://travis-ci.org/galeone/igor)
+[![Go Reference](https://pkg.go.dev/badge/github.com/galeone/igor.svg)](https://pkg.go.dev/github.com/galeone/igor)
 
 ## When to use igor
 You should use igor when your DBMS is PostgreSQL and you want to place an abstraction layer on top of it and do CRUD operations in a smart, easy, secure and fast way.
@@ -30,8 +29,15 @@ Thus with igor you __do not__ create a new schema. In general igor does not supp
 
 ## Install
 ```go
-go get -u github.com/galeone/igor
+go get github.com/galeone/igor
 ```
+
+## Development
+```sh
+ci/lint.sh    # golangci-lint and govulncheck
+ci/test.sh    # the tests, with the race detector, on a PostgreSQL in Docker
+```
+`pre-commit install` runs the linters before each commit.
 
 ## GORM compatible
 igor uses the same syntax of GORM. Thus in a great number of cases you can replace GORM with igor by only changing the import path.
@@ -448,7 +454,7 @@ Count sets the query result to be count(*) and scan the result into value.
 
 ```go
 var count int
-db.Model(Blacklist{}).Where(&Blacklist{From: user.Counter}).Count(&count
+db.Model(Blacklist{}).Where(&Blacklist{From: user.Counter}).Count(&count)
 ```
 
 it generates:
